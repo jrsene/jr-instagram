@@ -3,11 +3,18 @@
 # Nada pessoal fica aberto no repositório: o estado vai criptografado em state.enc (chave STATE_KEY),
 # guardado como anexo da release "estado" (não no git, para o repositório não inchar a cada rodada),
 # e só sobem em claro, na pasta media/, os arquivos no momento em que são publicados no Instagram.
+# Execução manual: "run" roda o piloto de verdade; "preview" só gera as prévias (nada é publicado, o estado não muda).
 name: autopost
 on:
   schedule:
     - cron: "17 0,1,11-23 * * *"   # de hora em hora, 08:17 às 22:17 BRT
-  workflow_dispatch: {}
+  workflow_dispatch:
+    inputs:
+      cmd:
+        description: "run = piloto de verdade; preview = só gera as prévias"
+        type: choice
+        options: [run, preview]
+        default: run
 permissions:
   contents: write
 concurrency: autopost
@@ -16,6 +23,7 @@ jobs:
     runs-on: ubuntu-latest
     env:
       TZ: America/Sao_Paulo
+      CMD: ${{ github.event.inputs.cmd || 'run' }}
       STATE_KEY: ${{ secrets.STATE_KEY }}
       ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
       IG_USER_ID: ${{ secrets.IG_USER_ID }}
@@ -73,12 +81,24 @@ jobs:
           if ls data/voz/* >/dev/null 2>&1; then
             pip install -q --extra-index-url https://download.pytorch.org/whl/cpu chatterbox-tts || echo "motor de voz indisponível"
           fi
-          # se a rodada falhar, o estado (curadoria já paga, posts publicados) é salvo mesmo assim
-          python -m autopost run || echo "falhou=1" >> "$GITHUB_ENV"
-          find output -mindepth 1 -maxdepth 1 -type d -mtime +10 -exec rm -rf {} + || true
-          python -m autopost.state pack
+          if [ "$CMD" = preview ]; then
+            # só gera as prévias: nada é publicado e o estado não é regravado
+            python -m autopost preview || echo "falhou=1" >> "$GITHUB_ENV"
+          else
+            # se a rodada falhar, o estado (curadoria já paga, posts publicados) é salvo mesmo assim
+            python -m autopost run || echo "falhou=1" >> "$GITHUB_ENV"
+            find output -mindepth 1 -maxdepth 1 -type d -mtime +10 -exec rm -rf {} + || true
+            python -m autopost.state pack
+          fi
+      - name: anexa as prévias à execução
+        if: env.STATE_KEY != '' && env.CMD == 'preview'
+        uses: actions/upload-artifact@v4
+        with:
+          name: previas
+          path: output/
+          if-no-files-found: warn
       - name: guarda o estado criptografado
-        if: env.STATE_KEY != ''
+        if: env.STATE_KEY != '' && env.CMD != 'preview'
         run: |
           gh release view estado >/dev/null 2>&1 || gh release create estado --title "estado (criptografado)" \
             --notes "Estado do piloto automático, criptografado com a STATE_KEY. Não apague: sem ele o sistema esquece o que já publicou."
