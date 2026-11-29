@@ -1,5 +1,6 @@
-"""Testes da trilha dos reels: a trilha gerada passa; ruído e tom puro são recusados.
-Rodar: python -m tests.trilha.test_trilha  (precisa de numpy e ffmpeg)"""
+"""Testes da verificação de trilha: ruído e tom puro são recusados; música real passa.
+Rodar: python -m tests.trilha.test_trilha <arquivo_de_musica.mp3>  (precisa de numpy e ffmpeg)
+Sem argumento, testa só os casos de ruído e tom puro."""
 import sys
 import tempfile
 import wave
@@ -23,24 +24,19 @@ def main():
     T = 40 * trilha.SR
     t = np.arange(T) / trilha.SR
     rng = np.random.default_rng(1)
-    casos = {
-        "trilha calma gerada": (trilha.gerada(), True),
-        "tom puro antigo (220+330 Hz)": (None, False),
-        "ruído branco": (None, False),
-        "ruído marrom": (None, False),
-    }
+    falhas = 0
     with tempfile.TemporaryDirectory() as td:
         d = Path(td)
-        x = 0.13 * np.sin(2 * np.pi * 220 * t) + 0.09 * np.sin(2 * np.pi * 330 * t)
-        _gravar(d / "seno.wav", x)
+        _gravar(d / "seno.wav", 0.13 * np.sin(2 * np.pi * 220 * t) + 0.09 * np.sin(2 * np.pi * 330 * t))
         _gravar(d / "branco.wav", rng.normal(0, 0.1, T))
         marrom = np.cumsum(rng.normal(0, 1, T))
         _gravar(d / "marrom.wav", (marrom - marrom.mean()) / np.abs(marrom).max() * 0.5)
-        caminhos = {"tom puro antigo (220+330 Hz)": d / "seno.wav", "ruído branco": d / "branco.wav",
-                    "ruído marrom": d / "marrom.wav"}
-        falhas = 0
-        for nome, (caminho, esperado) in casos.items():
-            caminho = caminho or caminhos[nome]
+        casos = [("tom puro (220+330 Hz)", d / "seno.wav", False),
+                 ("ruído branco", d / "branco.wav", False),
+                 ("ruído marrom", d / "marrom.wav", False)]
+        if len(sys.argv) > 1:
+            casos.append((sys.argv[1], Path(sys.argv[1]), True))
+        for nome, caminho, esperado in casos:
             ok, motivo = trilha.verificar(caminho, 10)
             resultado = "OK" if ok == esperado else "FALHOU"
             falhas += ok != esperado

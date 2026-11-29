@@ -268,7 +268,7 @@ def reel(rows, cfg, out: Path, per=2.4, voice: Path | None = None,
     fps = 30
     frames = int(per * fps)
     faixa = trilha.escolher(cfg)
-    if faixa is None:  # sem música de verdade, o reel não sai (nunca com som sintético ou ruído)
+    if faixa is None:  # sem música pronta válida, o reel não sai (nunca com som sintético ou ruído)
         return None
     with tempfile.TemporaryDirectory() as td:
         clips = []
