@@ -35,8 +35,17 @@ jobs:
       - uses: actions/setup-python@v5
         if: env.STATE_KEY != ''
         with: {python-version: "3.12", cache: pip}
-      - if: env.STATE_KEY != ''
-        run: sudo apt-get install -y ffmpeg fonts-inter && pip install -r requirements.txt
+      - name: instala ffmpeg e dependências
+        if: env.STATE_KEY != ''
+        run: |
+          # o índice de pacotes do runner pode estar desatualizado (404 em pacotes de segurança): atualiza antes e tenta de novo
+          ok=0
+          for i in 1 2 3; do
+            if sudo apt-get update && sudo apt-get install -y ffmpeg fonts-inter; then ok=1; break; fi
+            sleep 20
+          done
+          [ "$ok" = 1 ] || exit 1
+          pip install -r requirements.txt
       - name: cópias do OneDrive já baixadas
         if: env.STATE_KEY != ''
         uses: actions/cache@v4
