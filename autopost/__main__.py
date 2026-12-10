@@ -51,7 +51,8 @@ def _render_story(modelo: str, rows, cfg, base: Path, texto: str) -> Path:
     cred = site.creditos(rows)
     if modelo == "player":
         return modelos_story.player(rows, cfg, base.with_suffix(".mp4"), text=texto, creditos=cred)
-    fn = {"galeria": modelos_story.galeria, "editorial": modelos_story.editorial}.get(modelo)
+    fn = {"claro": modelos_story.claro, "galeria": modelos_story.galeria,
+          "editorial": modelos_story.editorial}.get(modelo)
     im = fn(rows, cfg, text=texto, creditos=cred) if fn else compose.story(rows, cfg, text=texto, creditos=cred)
     f = base.with_suffix(".jpg")
     im.save(f, quality=92)
