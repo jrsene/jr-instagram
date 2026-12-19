@@ -107,7 +107,7 @@ video:
   duracao_reel: 30               # reel só sai com esse conteúdo; vídeo mais curto não vira reel
 
 visual:
-  fundo: "#F4EFE8"                 # cor de fundo das montagens
+  fundo: "#FAF9F6"                 # cor de fundo das montagens (estilo Editorial claro, 10/12/2026)
   espaco: 14                       # espaço entre fotos (px)
   cantos: 28                       # arredondamento nos stories
   fonte: "/usr/share/fonts/opentype/inter/Inter-Bold.otf"

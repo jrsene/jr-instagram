@@ -8,6 +8,9 @@
   editorial  (modelo 4): fundo escuro liso, foto larga em cima, logo, endereço do álbum em caixa alta
                          espaçada e o nome do projeto em serifa.
 
+  claro      (10/12/2026, escolhido pelo Junior): fundo off-white liso, foto inteira com cantos retos,
+                         filete fino, título em sans (Inter Medium) e créditos discretos embaixo.
+
 Os três respeitam a área segura do Instagram: nada nos 250 px do topo (foto e nome do perfil) nem
 nos 340 px da base (barra de resposta).
 """
@@ -22,7 +25,9 @@ from . import compose, library
 W, H = 1080, 1920
 TOPO, BASE = 250, H - 340
 MAGENTA = (229, 0, 90)
-MODELOS = ["galeria", "player", "editorial"]
+# Pedido de 10/12/2026: o Junior escolheu o estilo "Editorial claro" para stories e posts.
+# Os modelos antigos continuam no código (para voltar atrás), mas só o "claro" sai no automático.
+MODELOS = ["claro"]
 FPS = 24
 
 
@@ -186,6 +191,46 @@ def editorial(rows, cfg, text: str | None = None, creditos: dict | None = None) 
         _texto(d, (W / 2, y), _linha_cortada(d, ln, fc, W - 120), fc, (200, 197, 192))
         y += 34
     return canvas.convert("RGB")
+
+
+# ---------- modelo "claro": editorial claro (escolhido em 10/12/2026) ----------
+
+FUNDO_CLARO = (250, 249, 246)
+TINTA_CLARA = (25, 25, 25)
+CINZA_CLARO = (96, 96, 96)
+
+
+def claro(rows, cfg, text: str | None = None, creditos: dict | None = None) -> Image.Image:
+    c = creditos or {}
+    canvas = Image.new("RGB", (W, H), FUNDO_CLARO)
+    margem = 80
+    lado_w = W - 2 * margem
+    foto_h = 900
+    foto = compose._polish(compose.smart_fit(compose._load(rows[0]), (lado_w, foto_h)))
+    py = TOPO + 20
+    canvas.paste(foto, (margem, py))
+    d = ImageDraw.Draw(canvas)
+    y = py + foto_h + 60
+    d.line((margem, y, W - margem, y), fill=(40, 40, 40), width=2)
+    y += 36
+    titulo = compose._limpa(text or (c.get("albuns") or [{}])[0].get("album") or "Obra concluída")
+    f, linhas = _caber(d, titulo, (68, 60, 52), lambda s: compose._font_peso(cfg, s, "Medium"), lado_w)
+    for ln in linhas:
+        if y + f.size > BASE - 90:
+            break
+        d.text((margem, y), ln, font=f, fill=TINTA_CLARA)
+        y += round(f.size * 1.15)
+    fc = compose._font_peso(cfg, 28, "Regular")
+    y = max(y + 14, BASE - 150)
+    for ln in _creditos(c):
+        if y + 34 > BASE:
+            break
+        d.text((margem, y), _linha_cortada(d, ln, fc, lado_w), font=fc, fill=CINZA_CLARO)
+        y += 40
+    link = _link(c, cfg)
+    if link and y + 34 <= BASE:
+        d.text((margem, y + 6), link, font=compose._font_peso(cfg, 24, "Medium"), fill=CINZA_CLARO)
+    return canvas
 
 
 # ---------- modelo 3: player (vídeo) ----------
