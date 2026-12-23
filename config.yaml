@@ -2,8 +2,9 @@
 # modo: dry_run  -> gera tudo e mostra prévia, não publica nada
 #       approve  -> gera e deixa "pendente"; publica só o que você aprovar
 #       auto     -> gera e publica sozinho
-mode: dry_run
-ligar_com_chave: auto   # vazio = não publica; religado pelo Junior em 2026-10-25 ("pode religar a publicacao")
+mode: approve
+# 2026-12-23: publicação automática DESLIGADA. Nada sai sem aprovação explícita do Junior (comando aprovar).
+ligar_com_chave: ""
 
 perfil:
   handle: "@jr.prs"              # aparece discreto nos stories

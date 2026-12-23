@@ -4,10 +4,17 @@
 # guardado como anexo da release "estado" (não no git, para o repositório não inchar a cada rodada),
 # e só sobem em claro, na pasta media/, os arquivos no momento em que são publicados no Instagram.
 name: autopost
+# 2026-12-23: sem agenda. Nada roda nem publica sozinho: só quando alguém dispara, com um comando:
+#   propor            lista as propostas do dia (sem publicar)
+#   trocar N M [K]    troca a foto M no post N (K = foto antiga, se houver várias)
+#   aprovar N         aprova o post N e publica na hora
 on:
-  schedule:
-    - cron: "17 0,1,11-23 * * *"   # de hora em hora, 08:17 às 22:17 BRT
-  workflow_dispatch: {}
+  workflow_dispatch:
+    inputs:
+      comando:
+        description: "propor | trocar N M [K] | aprovar N | run | publish"
+        required: true
+        default: "propor"
 permissions:
   contents: write
 concurrency: autopost
@@ -26,6 +33,7 @@ jobs:
       GDRIVE_SA_JSON: ${{ secrets.GDRIVE_SA_JSON }}
       GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
       GH_REPO: ${{ github.repository }}
+      COMANDO: ${{ inputs.comando }}
     steps:
       - name: confere a configuração
         run: |
@@ -74,7 +82,10 @@ jobs:
             pip install -q --extra-index-url https://download.pytorch.org/whl/cpu chatterbox-tts || echo "motor de voz indisponível"
           fi
           # se a rodada falhar, o estado (curadoria já paga, posts publicados) é salvo mesmo assim
-          python -m autopost run || echo "falhou=1" >> "$GITHUB_ENV"
+          # só comandos da lista; o resto é recusado antes de rodar
+          echo "$COMANDO" | grep -Eq '^(propor|run|publish|aprovar [0-9]+|trocar [0-9]+ [0-9]+( [0-9]+)?)$' \
+            || { echo "comando inválido: $COMANDO"; exit 1; }
+          python -m autopost $COMANDO || echo "falhou=1" >> "$GITHUB_ENV"
           find output -mindepth 1 -maxdepth 1 -type d -mtime +10 -exec rm -rf {} + || true
           python -m autopost.state pack
       - name: guarda o estado criptografado

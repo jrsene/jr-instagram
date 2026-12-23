@@ -27,6 +27,8 @@ Sem essa chave o piloto funciona, mas usa frases prontas e só um filtro simples
 3. Copie o **token** (vira `IG_ACCESS_TOKEN`) e o **ID** numérico da conta que aparece ao lado (vira `IG_USER_ID`).
    O piloto renova esse token sozinho a cada semana, então você não precisa voltar aqui.
 
-## 5. Testar
-Aba **Actions** → **autopost** → **Run workflow**. Ele começa em modo de teste (`mode: dry_run` no `config.yaml`):
-monta tudo, mas não publica. Quando estiver tudo certo, troque para `approve` ou `auto`.
+## 5. Fluxo de aprovação (dia a dia)
+Nada é publicado sozinho. Aba **Actions** → **autopost** → **Run workflow**, campo `comando`:
+- `propor`: lista o que o sistema pretende postar hoje (foto, destino, legenda). Não publica.
+- `trocar N M` (ou `trocar N M K`): troca a foto M no post N e refaz a montagem. Volta para aprovação.
+- `aprovar N`: aprova o post N e publica na hora.

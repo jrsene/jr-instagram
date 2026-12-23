@@ -4,8 +4,10 @@ Uso:
   python -m autopost run              # rotina completa: cataloga, monta o dia, publica o que venceu, gera prévia
   python -m autopost ingest           # baixa do Drive, cataloga e faz a curadoria das novas
   python -m autopost plan [--dias 7] [--data 2026-10-20]   # gera os posts dos próximos dias
-  python -m autopost publish          # publica o que está pronto e com horário vencido
-  python -m autopost approve <id|all> # (modo approve) libera posts para publicação
+  python -m autopost propor           # fluxo diário: planeja hoje (sem publicar) e lista as propostas para aprovação
+  python -m autopost trocar <post> <nova> [<antiga>]       # troca a foto de um post pendente e refaz a montagem
+  python -m autopost aprovar <post>   # aprova UM post e publica na hora (nada sai sem essa linha)
+  python -m autopost publish          # publica só os posts aprovados e com horário vencido
   python -m autopost preview          # gera output/preview.html
   python -m autopost onedrive-login   # conecta o OneDrive (uma vez só)
 """
@@ -285,6 +287,125 @@ def publish_due(db, cfg, log=print):
         db.commit()
 
 
+def _descreve(m) -> str:
+    """Linha de identificação de uma foto, sem caminho de arquivo (o log do Actions é público)."""
+    obra = site.creditos([m])
+    if str(m["path"] or "").startswith("site:") and obra.get("link"):
+        return f"galeria do site · {obra['link']}"
+    return f"foto própria · tirada em {(m['taken_at'] or '')[:10] or 'data desconhecida'}"
+
+
+def propostas(db, cfg, hoje: date) -> str:
+    """Texto do dia: o que o sistema pretende publicar, com foto, destino e legenda. Não publica nada."""
+    rows = db.execute("select * from posts where status='pendente' and substr(scheduled_for,1,10)>=?"
+                      " order by scheduled_for, id", (hoje.isoformat(),)).fetchall()
+    if not rows:
+        return "Nenhuma proposta aguardando aprovação."
+    out = [f"{len(rows)} proposta(s) aguardando aprovação (nada foi publicado):", ""]
+    for p in rows:
+        ids = json.loads(p["media_ids"] or "[]")
+        midias = [db.execute("select * from media where id=?", (i,)).fetchone() for i in ids]
+        meta = json.loads(p["meta"] or "{}")
+        destino = "story" if p["type"] == "story" else p["type"]
+        out.append(f"#{p['id']} · {destino} · {p['scheduled_for'].replace('T', ' ')}")
+        for m in midias:
+            if m is not None:
+                out.append(f"   foto {m['id']}: {_descreve(m)}")
+        if p["type"] == "story":
+            out.append(f"   texto do story: {meta.get('texto_story', '')}")
+        else:
+            out.append("   legenda: " + (p["caption"] or "").replace("\n", " / "))
+        out.append(f"   trocar foto: trocar {p['id']} <id nova> [<id antiga>]")
+        out.append(f"   aprovar e publicar: aprovar {p['id']}")
+        out.append("")
+    return "\n".join(out).rstrip()
+
+
+def _refaz_midia(p, rows, cfg, meta, out: Path):
+    """Refaz os arquivos do post com as fotos novas, no mesmo formato que o plano usou."""
+    seed = date.fromisoformat(p["scheduled_for"][:10]).toordinal()
+    antigos = json.loads(p["files"] or "[]")
+    if p["type"] == "story":
+        texto = meta.get("texto_story") or ""
+        albuns = site.creditos(rows).get("albuns") or []
+        if albuns and not texto.startswith("Há "):
+            texto = albuns[0]["album"]  # mesmo critério do refazer_stories
+        base = out / f"troca_{p['id']}_{rows[0]['id']}"
+        return [_render_story(meta.get("modelo", "galeria"), rows, cfg, base, texto)], texto
+    if len(antigos) > 1:  # carrossel
+        files = []
+        for i, im in enumerate(compose.carousel(rows, cfg, seed=seed)):
+            f = out / f"carrossel_{i + 1:02d}_troca_{p['id']}.jpg"
+            im.save(f, quality=93)
+            files.append(f)
+        return files, None
+    if len(rows) == 1:  # foto
+        f = out / f"feed_troca_{p['id']}.jpg"
+        compose.single(rows[0], cfg).save(f, quality=93)
+        return [f], None
+    f = out / f"feed_montagem_troca_{p['id']}.jpg"  # montagem
+    compose.collage(rows, cfg, seed=seed).save(f, quality=93)
+    return [f], None
+
+
+def trocar(db, cfg, post_id: int, nova: int, antiga: int | None = None, log=print):
+    """Troca uma foto de um post que ainda aguarda aprovação. O post volta a 'pendente' para nova aprovação."""
+    p = db.execute("select * from posts where id=?", (post_id,)).fetchone()
+    if p is None or p["status"] != "pendente":
+        log(f"#{post_id}: só dá para trocar foto de post que aguarda aprovação")
+        return
+    if p["type"] == "reel":
+        log(f"#{post_id}: reel não troca foto por aqui; peça para refazer o reel")
+        return
+    ids = json.loads(p["media_ids"] or "[]")
+    if antiga is None:
+        if len(ids) != 1:
+            log(f"#{post_id}: tem {len(ids)} fotos; diga qual trocar: trocar {post_id} <nova> <antiga>")
+            return
+        antiga = ids[0]
+    if antiga not in ids:
+        log(f"#{post_id}: a foto {antiga} não está nesse post")
+        return
+    if nova in ids:
+        log(f"#{post_id}: a foto {nova} já está nesse post")
+        return
+    nova_row = db.execute("select * from media where id=? and kind='image' and ok=1", (nova,)).fetchone()
+    if nova_row is None:
+        log(f"foto {nova} não existe no catálogo ou não passou na curadoria")
+        return
+    ids = [nova if i == antiga else i for i in ids]
+    rows = [db.execute("select * from media where id=?", (i,)).fetchone() for i in ids]
+    meta = json.loads(p["meta"] or "{}")
+    out = ROOT / "output" / p["scheduled_for"][:10]
+    out.mkdir(parents=True, exist_ok=True)
+    try:
+        files, texto = _refaz_midia(p, rows, cfg, meta, out)
+    except Exception as e:
+        log(f"#{post_id}: não consegui refazer a montagem ({type(e).__name__}: {str(e)[:150]})")
+        return
+    meta["creditos"] = site.creditos(rows)
+    if texto is not None:
+        meta["texto_story"] = texto
+    caption = "" if p["type"] == "story" else captions.full_caption(meta)
+    db.execute("update posts set media_ids=?, files=?, caption=?, meta=?, status='pendente', error=null where id=?",
+               (json.dumps(ids), json.dumps([str(f) for f in files]), caption, json.dumps(meta, ensure_ascii=False), post_id))
+    db.commit()
+    log(f"#{post_id}: foto {antiga} trocada pela {nova}; montagem refeita, aguardando sua aprovação")
+
+
+def aprovar(db, cfg, post_id: int, log=print):
+    """Única porta para publicar: aprova o post e publica na hora."""
+    p = db.execute("select * from posts where id=?", (post_id,)).fetchone()
+    if p is None or p["status"] != "pendente":
+        log(f"#{post_id}: não está aguardando aprovação")
+        return
+    agora = datetime.now().isoformat(timespec="minutes")
+    db.execute("update posts set status='aprovado', scheduled_for=? where id=?", (agora, post_id))
+    db.commit()
+    log(f"#{post_id}: aprovado pelo Junior; publicando agora")
+    publish_due(db, cfg, log=log)
+
+
 def preview(db):
     rows = db.execute("select * from posts order by scheduled_for").fetchall()
     out = ROOT / "output"
@@ -330,8 +451,8 @@ def refazer_perfil(db, cfg):
 
 def main(argv=None):
     ap = argparse.ArgumentParser(prog="autopost")
-    ap.add_argument("cmd", choices=["run", "ingest", "plan", "publish", "approve", "preview", "onedrive-login"])
-    ap.add_argument("arg", nargs="?")
+    ap.add_argument("cmd", choices=["run", "ingest", "plan", "propor", "trocar", "aprovar", "publish", "preview", "onedrive-login"])
+    ap.add_argument("args", nargs="*")
     ap.add_argument("--dias", type=int, default=1)
     ap.add_argument("--data")
     a = ap.parse_args(argv)
@@ -345,7 +466,7 @@ def main(argv=None):
         (datetime.now().timestamp() - marca.stat().st_mtime) / 3600 >= cfg.get("ingestao_horas", 6)
     if a.cmd == "run" and not ingerir:
         print("fotos novas: já buscadas há pouco, só publicando o que venceu")
-    if a.cmd in ("run", "ingest") and ingerir:
+    if a.cmd in ("run", "ingest", "propor") and ingerir:
         marca.parent.mkdir(exist_ok=True)
         marca.touch()
         refazer_perfil(db, cfg)
@@ -364,26 +485,28 @@ def main(argv=None):
         r = cfg.get("regras", {})
         q = lambda m: db.execute("select count(*) from media where kind='image' and ok=1 and score>=?", (m,)).fetchone()[0]
         print(f"fotos boas: {q(r.get('nota_feed', 0.75))} para o feed, {q(r.get('nota_stories', 0.6))} para stories")
-    if a.cmd in ("run", "plan") and cfg.get("mode") != "dry_run":
+    if a.cmd in ("run", "plan", "propor") and cfg.get("mode") != "dry_run":
         # rascunhos do modo teste que ainda não venceram são refeitos (agora com legenda da IA e status certo)
         n = db.execute("delete from posts where status='rascunho' and scheduled_for>?",
                        (datetime.now().isoformat(timespec="minutes"),)).rowcount
         db.commit()
         if n:
             print(f"{n} rascunho(s) do modo teste refeito(s) para publicar")
-    if a.cmd in ("run", "plan"):
+    if a.cmd in ("run", "plan", "propor"):
         start = date.fromisoformat(a.data) if a.data else date.today()
         for i in range(a.dias):
             plan_day(db, cfg, start + timedelta(days=i))
-    if a.cmd == "approve":
-        q = "update posts set status='aprovado' where status='pendente'" + ("" if a.arg == "all" else " and id=?")
-        db.execute(q, () if a.arg == "all" else (int(a.arg),))
-        db.commit()
-    if a.cmd in ("run", "plan"):
+    if a.cmd == "trocar":
+        trocar(db, cfg, int(a.args[0]), int(a.args[1]), int(a.args[2]) if len(a.args) > 2 else None)
+    if a.cmd == "aprovar":
+        aprovar(db, cfg, int(a.args[0]))
+    if a.cmd in ("run", "plan", "propor"):
         refazer_stories(db, cfg)
     if a.cmd in ("run", "publish"):
         publish_due(db, cfg)
-    if a.cmd in ("run", "plan", "preview"):
+    if a.cmd in ("propor", "trocar", "aprovar"):
+        print(propostas(db, cfg, date.today()))
+    if a.cmd in ("run", "plan", "propor", "trocar", "aprovar", "preview"):
         print("prévia:", preview(db))
 
 
