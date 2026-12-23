@@ -155,6 +155,15 @@ def _logo(altura: int):
     return im.resize((round(im.width * altura / im.height), altura), Image.LANCZOS)
 
 
+def _foto(im: Image.Image, cfg: dict) -> Image.Image:
+    """Tratamento da foto: inteira (padrão) ou esboço a lápis, conforme visual.foto_estilo."""
+    im = _polish(im)
+    if (cfg.get("visual", {}) or {}).get("foto_estilo") == "lapis":
+        from . import estilo
+        im = estilo.lapis(im)
+    return im
+
+
 def story(rows, cfg, text: str | None = None, credito: str = "", creditos: dict | None = None,
           selo: str | None = None) -> Image.Image:
     """Story 9:16 no visual do JR OS: foto inteira num quadro escuro (sem cortar projeto em paisagem),
@@ -164,9 +173,8 @@ def story(rows, cfg, text: str | None = None, credito: str = "", creditos: dict 
     c = creditos or {}
     do_site = bool(c.get("albuns") or c.get("arquiteto") or c.get("fotografo"))
     base = _load(rows[0])
-    bg = smart_fit(base, (W // 2, H // 2)).filter(ImageFilter.GaussianBlur(6)).resize(STORY, Image.LANCZOS)
-    canvas = bg.convert("RGBA")
-    canvas.alpha_composite(Image.new("RGBA", STORY, (*JR_FUNDO, 148)))
+    # fundo liso, sem a foto de fundo borrada (pedido do Junior em 23/12): a foto aparece inteira
+    canvas = Image.new("RGBA", STORY, (*JR_FUNDO, 255))
 
     # Área segura do Instagram: o topo (~250 px) tem a foto e o nome do perfil e a base (~340 px)
     # tem a barra de resposta. Nada da arte fica embaixo disso.
@@ -175,7 +183,7 @@ def story(rows, cfg, text: str | None = None, credito: str = "", creditos: dict 
     d = ImageDraw.Draw(canvas)
     if len(rows) == 1:
         # quadro do tamanho da foto (projeto em paisagem não ganha faixas pretas), centrado na área
-        im = _polish(base)
+        im = _foto(base, cfg)
         k = min(qw / im.width, qh / im.height)
         im = im.resize((round(im.width * k), round(im.height * k)), Image.LANCZOS)
         px, py = quadro[0] + (qw - im.width) // 2, quadro[1] + (qh - im.height) // 2
@@ -186,7 +194,7 @@ def story(rows, cfg, text: str | None = None, credito: str = "", creditos: dict 
         n, gap = len(rows), 14
         ch = (qh - (n - 1) * gap) // n
         for i, row in enumerate(rows):
-            im = _polish(smart_fit(_load(row), (qw, ch)))
+            im = _foto(smart_fit(_load(row), (qw, ch)), cfg)
             canvas.alpha_composite(im.convert("RGBA"), (quadro[0], quadro[1] + i * (ch + gap)))
 
     sombra = Image.new("RGBA", (1, 256))
