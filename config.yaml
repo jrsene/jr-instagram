@@ -6,6 +6,16 @@ mode: approve
 # 2026-12-23: publicação automática DESLIGADA. Nada sai sem aprovação explícita do Junior (comando aprovar).
 ligar_com_chave: ""
 
+# 2026-12-24: fila do JR OS (pedido do Junior: "o sistema já deixa tudo pronto aguardando chegar a hora").
+# O piloto prepara os próximos dias e manda cada post para o painel do JR OS (Configurações do sistema >
+# Controle de postagens do Instagram). Lá ele vê a prévia, edita, pede outra foto, cancela ou aprova.
+# Na hora, só sai o que está aprovado lá, e nada sai com o JR OS pausado ou fora dos dias permitidos.
+# Sem resposta do JR OS ou sem o segredo JROS_FILA_TOKEN, nada é publicado.
+jros:
+  ativo: true
+  url: "https://jrobras.com/.netlify/functions/instagram-fila-externa"
+  dias_adiante: 3
+
 perfil:
   handle: "@jr.prs"              # aparece discreto nos stories
   idioma: pt-BR

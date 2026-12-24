@@ -4,17 +4,20 @@
 # guardado como anexo da release "estado" (não no git, para o repositório não inchar a cada rodada),
 # e só sobem em claro, na pasta media/, os arquivos no momento em que são publicados no Instagram.
 name: autopost
-# 2026-12-23: sem agenda. Nada roda nem publica sozinho: só quando alguém dispara, com um comando:
+# 2026-12-24: de hora em hora roda o "ciclo": prepara os próximos dias, manda para a fila do JR OS e
+# publica só o que o Junior aprovou lá (nada sai com o JR OS pausado). Comandos manuais continuam:
 #   propor            lista as propostas do dia (sem publicar)
 #   trocar N M [K]    troca a foto M no post N (K = foto antiga, se houver várias)
 #   aprovar N         aprova o post N e publica na hora
 on:
+  schedule:
+    - cron: "17 0,1,11-23 * * *"   # de hora em hora, 08:17 às 22:17 BRT; só publica o aprovado no JR OS
   workflow_dispatch:
     inputs:
       comando:
-        description: "propor | trocar N M [K] | aprovar N | run | publish"
+        description: "ciclo | propor | trocar N M [K] | aprovar N | run | publish"
         required: true
-        default: "propor"
+        default: "ciclo"
 permissions:
   contents: write
 concurrency: autopost
@@ -33,7 +36,8 @@ jobs:
       GDRIVE_SA_JSON: ${{ secrets.GDRIVE_SA_JSON }}
       GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
       GH_REPO: ${{ github.repository }}
-      COMANDO: ${{ inputs.comando }}
+      COMANDO: ${{ inputs.comando || 'ciclo' }}
+      JROS_FILA_TOKEN: ${{ secrets.JROS_FILA_TOKEN }}
     steps:
       - name: confere a configuração
         run: |
@@ -83,7 +87,7 @@ jobs:
           fi
           # se a rodada falhar, o estado (curadoria já paga, posts publicados) é salvo mesmo assim
           # só comandos da lista; o resto é recusado antes de rodar
-          echo "$COMANDO" | grep -Eq '^(propor|run|publish|aprovar [0-9]+|trocar [0-9]+ [0-9]+( [0-9]+)?)$' \
+          echo "$COMANDO" | grep -Eq '^(ciclo|propor|run|publish|aprovar [0-9]+|trocar [0-9]+ [0-9]+( [0-9]+)?)$' \
             || { echo "comando inválido: $COMANDO"; exit 1; }
           python -m autopost $COMANDO || echo "falhou=1" >> "$GITHUB_ENV"
           find output -mindepth 1 -maxdepth 1 -type d -mtime +10 -exec rm -rf {} + || true

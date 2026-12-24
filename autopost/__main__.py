@@ -8,6 +8,8 @@ Uso:
   python -m autopost trocar <post> <nova> [<antiga>]       # troca a foto de um post pendente e refaz a montagem
   python -m autopost aprovar <post>   # aprova UM post e publica na hora (nada sai sem essa linha)
   python -m autopost publish          # publica só os posts aprovados e com horário vencido
+  python -m autopost ciclo            # de hora em hora: prepara os próximos dias, manda para a fila do JR OS,
+                                      # aplica o que o Junior decidiu lá e publica só o aprovado (respeita a pausa)
   python -m autopost preview          # gera output/preview.html
   python -m autopost onedrive-login   # conecta o OneDrive (uma vez só)
 """
@@ -20,7 +22,7 @@ from pathlib import Path
 
 import yaml
 
-from . import captions, compose, curate, drive, library, modelos_story, onedrive, site, voz
+from . import captions, compose, curate, drive, jros, library, modelos_story, onedrive, site, voz
 
 ROOT = Path(__file__).resolve().parent.parent
 DIAS = ["seg", "ter", "qua", "qui", "sex", "sab", "dom"]
@@ -406,6 +408,138 @@ def aprovar(db, cfg, post_id: int, log=print):
     publish_due(db, cfg, log=log)
 
 
+def _pedido_troca(valor):
+    """trocarFoto do JR OS: {"indice": 0, "pedidoEm": "..."} (ou só o número, por compatibilidade)."""
+    if isinstance(valor, bool) or valor is None:
+        return None
+    if isinstance(valor, int):
+        return valor, f"indice-{valor}"
+    if isinstance(valor, dict) and isinstance(valor.get("indice"), int) and not isinstance(valor.get("indice"), bool):
+        return valor["indice"], str(valor.get("pedidoEm") or f"indice-{valor['indice']}")
+    return None
+
+
+def _horario_valido(txt) -> bool:
+    try:
+        return isinstance(txt, str) and len(txt) == 16 and bool(datetime.strptime(txt, "%Y-%m-%dT%H:%M"))
+    except ValueError:
+        return False
+
+
+def _viu_o_conteudo_atual(it, meta, arquivos_atuais) -> bool:
+    """A aprovação só vale se o JR OS mostrava exatamente os arquivos que vão sair."""
+    lista = it.get("arquivos")
+    if not isinstance(lista, list) or not meta.get("jros_caminhos"):
+        return False
+    caminhos = [a.get("caminho") if isinstance(a, dict) else a for a in lista]
+    return caminhos == meta["jros_caminhos"] and meta.get("jros_arquivos") == arquivos_atuais
+
+
+def aplicar_decisoes(db, cfg, itens, log=print):
+    """Leva para o piloto o que o Junior decidiu na fila do JR OS: horário, legenda, texto do story,
+    pedido de outra foto, cancelar, voltar para aprovação ou aprovar. Só mexe em post que ainda não saiu."""
+    for it in itens or []:
+        if not isinstance(it, dict):
+            continue
+        pid = jros.post_id(it.get("idExterno"))
+        p = db.execute("select * from posts where id=?", (pid,)).fetchone() if pid is not None else None
+        if p is None or p["status"] not in ("pendente", "aprovado"):
+            continue
+        meta = json.loads(p["meta"] or "{}")
+        mudou_conteudo = False
+        quando = it.get("agendadoPara")
+        if _horario_valido(quando) and quando != (p["scheduled_for"] or "")[:16]:
+            db.execute("update posts set scheduled_for=? where id=?", (quando, pid))
+            log(f"  #{pid}: horário mudado no JR OS para {quando.replace('T', ' ')}")
+        legenda = it.get("legenda")
+        if p["type"] != "story" and isinstance(legenda, str) and legenda.strip() and legenda != (p["caption"] or ""):
+            db.execute("update posts set caption=? where id=?", (legenda, pid))
+            log(f"  #{pid}: legenda editada no JR OS")
+        texto = it.get("textoStory")
+        if p["type"] == "story" and isinstance(texto, str) and texto.strip() and texto != meta.get("texto_story", ""):
+            ids = json.loads(p["media_ids"] or "[]")
+            rows = [db.execute("select * from media where id=?", (i,)).fetchone() for i in ids]
+            rows = [r for r in rows if r is not None]
+            try:
+                antigo = Path(json.loads(p["files"])[0])
+                f = _render_story(meta.get("modelo") or "galeria", rows, cfg, antigo.with_name(f"{antigo.stem}_texto_{pid}"), texto)
+                meta["texto_story"] = texto
+                db.execute("update posts set files=?, meta=? where id=?",
+                           (json.dumps([str(f)]), json.dumps(meta, ensure_ascii=False), pid))
+                mudou_conteudo = True
+                log(f"  #{pid}: texto do story trocado no JR OS; story refeito")
+            except Exception as e:
+                log(f"  #{pid}: não consegui refazer o story com o texto novo ({type(e).__name__}: {str(e)[:120]})")
+        troca = _pedido_troca(it.get("trocarFoto"))
+        atendidas = meta.get("jros_trocas_atendidas", [])
+        if troca and troca[1] not in atendidas:
+            indice, marca = troca
+            ids = json.loads(p["media_ids"] or "[]")
+            if p["type"] == "reel":
+                log(f"  #{pid}: reel não troca foto; cancele no JR OS se não quiser esse reel")
+            elif not 0 <= indice < len(ids):
+                log(f"  #{pid}: pedido de troca da foto {indice + 1}, mas o post tem {len(ids)}")
+            else:
+                nota = "nota_stories" if p["type"] == "story" else "nota_feed"
+                nova = library.pick(db, cfg, 1, exclude=ids, nota=nota)
+                if not nova:
+                    log(f"  #{pid}: não há outra foto boa para trocar")
+                else:
+                    db.execute("update posts set status='pendente' where id=?", (pid,))
+                    db.commit()
+                    trocar(db, cfg, pid, nova[0]["id"], ids[indice], log=log)
+                    library.mark_used(db, [nova[0]["id"]])
+                    mudou_conteudo = True
+            meta = json.loads(db.execute("select meta from posts where id=?", (pid,)).fetchone()["meta"] or "{}")
+            meta["jros_trocas_atendidas"] = (atendidas + [marca])[-20:]
+            db.execute("update posts set meta=? where id=?", (json.dumps(meta, ensure_ascii=False), pid))
+        status = it.get("status")
+        agora_p = db.execute("select meta, files from posts where id=?", (pid,)).fetchone()
+        atual = json.loads(agora_p["meta"] or "{}")
+        arquivos_atuais = json.loads(agora_p["files"] or "[]")
+        if mudou_conteudo:
+            novo = "pendente"  # conteúdo novo volta para a aprovação dele
+        elif status == "aprovado" and not _viu_o_conteudo_atual(it, atual, arquivos_atuais):
+            # aprovação dada a uma versão antiga (ex.: antes de trocar a foto) não vale para a nova
+            novo = "pendente"
+        else:
+            novo = {"aprovado": "aprovado", "aguardando_aprovacao": "pendente", "cancelado": "cancelado"}.get(status)
+        if novo and novo != db.execute("select status from posts where id=?", (pid,)).fetchone()["status"]:
+            db.execute("update posts set status=? where id=?", (novo, pid))
+            log(f"  #{pid}: {dict(aprovado='aprovado', pendente='aguardando aprovação', cancelado='cancelado')[novo]} no JR OS")
+        db.commit()
+
+
+def segura_prontos(db, log=print):
+    """Post montado no modo automático antigo (status 'pronto') não sai sozinho: volta para aprovação."""
+    n = db.execute("update posts set status='pendente' where status='pronto'").rowcount
+    db.commit()
+    if n:
+        log(f"{n} post(s) do modo automático antigo voltaram para aprovação")
+    return n
+
+
+def ciclo(db, cfg, cli, agora=None, log=print):
+    """Rodada de hora em hora com a fila do JR OS. Qualquer falha na conversa com o JR OS: nada é publicado."""
+    agora = agora or datetime.now()
+    segura_prontos(db, log)
+    estado = cli.estado()
+    aplicar_decisoes(db, cfg, estado.get("itens"), log=log)
+    desde = jros.desde_padrao(agora.date())
+    jros.enviar_arquivos_pendentes(db, cli, desde, log=log)
+    cli.sincronizar(jros.itens_para_sincronizar(db, _descreve, desde))
+    liberado, motivo = jros.publicacao_liberada(estado.get("controle"), agora)
+    if not liberado:
+        log(f"fila do JR OS: nada publicado ({motivo})")
+        return False
+    publish_due(db, cfg, log=log)
+    try:  # devolve ao JR OS o que saiu, falhou ou perdeu o horário
+        cli.sincronizar(jros.itens_para_sincronizar(db, _descreve, desde))
+    except jros.FilaIndisponivel as e:
+        log(f"fila do JR OS: resultado não enviado ({e}); vai na próxima rodada")
+    return True
+
+
 def preview(db):
     rows = db.execute("select * from posts order by scheduled_for").fetchall()
     out = ROOT / "output"
@@ -451,7 +585,7 @@ def refazer_perfil(db, cfg):
 
 def main(argv=None):
     ap = argparse.ArgumentParser(prog="autopost")
-    ap.add_argument("cmd", choices=["run", "ingest", "plan", "propor", "trocar", "aprovar", "publish", "preview", "onedrive-login"])
+    ap.add_argument("cmd", choices=["run", "ingest", "plan", "propor", "ciclo", "trocar", "aprovar", "publish", "preview", "onedrive-login"])
     ap.add_argument("args", nargs="*")
     ap.add_argument("--dias", type=int, default=1)
     ap.add_argument("--data")
@@ -460,13 +594,17 @@ def main(argv=None):
         return onedrive.login()
     cfg = load_cfg()
     db = library.connect(ROOT)
+    if cfg.get("mode") != "auto":
+        segura_prontos(db)  # nada montado no modo automático antigo sai sem aprovação
+    if a.cmd == "ciclo":
+        a.dias = max(a.dias, int((cfg.get("jros") or {}).get("dias_adiante", 3)))
     # a rodada é de hora em hora; buscar e avaliar fotos novas (que custa IA) só a cada `ingestao_horas`
     marca = ROOT / "data" / ".ultima_ingestao"
     ingerir = a.cmd == "ingest" or not marca.exists() or \
         (datetime.now().timestamp() - marca.stat().st_mtime) / 3600 >= cfg.get("ingestao_horas", 6)
     if a.cmd == "run" and not ingerir:
         print("fotos novas: já buscadas há pouco, só publicando o que venceu")
-    if a.cmd in ("run", "ingest", "propor") and ingerir:
+    if a.cmd in ("run", "ingest", "propor", "ciclo") and ingerir:
         marca.parent.mkdir(exist_ok=True)
         marca.touch()
         refazer_perfil(db, cfg)
@@ -485,14 +623,14 @@ def main(argv=None):
         r = cfg.get("regras", {})
         q = lambda m: db.execute("select count(*) from media where kind='image' and ok=1 and score>=?", (m,)).fetchone()[0]
         print(f"fotos boas: {q(r.get('nota_feed', 0.75))} para o feed, {q(r.get('nota_stories', 0.6))} para stories")
-    if a.cmd in ("run", "plan", "propor") and cfg.get("mode") != "dry_run":
+    if a.cmd in ("run", "plan", "propor", "ciclo") and cfg.get("mode") != "dry_run":
         # rascunhos do modo teste que ainda não venceram são refeitos (agora com legenda da IA e status certo)
         n = db.execute("delete from posts where status='rascunho' and scheduled_for>?",
                        (datetime.now().isoformat(timespec="minutes"),)).rowcount
         db.commit()
         if n:
             print(f"{n} rascunho(s) do modo teste refeito(s) para publicar")
-    if a.cmd in ("run", "plan", "propor"):
+    if a.cmd in ("run", "plan", "propor", "ciclo"):
         start = date.fromisoformat(a.data) if a.data else date.today()
         for i in range(a.dias):
             plan_day(db, cfg, start + timedelta(days=i))
@@ -500,13 +638,18 @@ def main(argv=None):
         trocar(db, cfg, int(a.args[0]), int(a.args[1]), int(a.args[2]) if len(a.args) > 2 else None)
     if a.cmd == "aprovar":
         aprovar(db, cfg, int(a.args[0]))
-    if a.cmd in ("run", "plan", "propor"):
+    if a.cmd in ("run", "plan", "propor", "ciclo"):
         refazer_stories(db, cfg)
+    if a.cmd == "ciclo":
+        try:
+            ciclo(db, cfg, jros.Cliente.do_ambiente(cfg))
+        except jros.FilaIndisponivel as e:
+            print(f"fila do JR OS: nada publicado ({e})")
     if a.cmd in ("run", "publish"):
         publish_due(db, cfg)
     if a.cmd in ("propor", "trocar", "aprovar"):
         print(propostas(db, cfg, date.today()))
-    if a.cmd in ("run", "plan", "propor", "trocar", "aprovar", "preview"):
+    if a.cmd in ("run", "plan", "propor", "ciclo", "trocar", "aprovar", "preview"):
         print("prévia:", preview(db))
 
 
