@@ -254,3 +254,18 @@ def test_story_refeito_depois_de_aprovado_volta_para_aprovacao(db, tmp_path):
     db.commit()
     m.aplicar_decisoes(db, CFG, [it], log=lambda *_: None)
     assert status(db, pid) == "pendente"
+
+
+def test_tipos_que_o_jros_aceita(db, tmp_path):
+    foto = post(db, tmp_path, "pendente", quando="2026-12-25T18:30", fotos=("f1",))
+    montagem = post(db, tmp_path, "pendente", quando="2026-12-25T18:30", fotos=("f1", "f2"))
+    story = post(db, tmp_path, "pendente", quando="2026-12-25T09:00", tipo="story", legenda="")
+    reel = post(db, tmp_path, "pendente", quando="2026-12-26T18:30", tipo="reel")
+    fila = FilaFake(controle={"pausado": True, "diasPermitidos": []})
+    m.ciclo(db, CFG, fila, agora=QUI, log=lambda *_: None)
+    tipos = {i["idExterno"]: (i["tipo"], i["formato"]) for i in fila.sincronizados[0]}
+    assert tipos[f"jr-instagram:{foto}"] == ("post", "foto")
+    assert tipos[f"jr-instagram:{montagem}"] == ("post", "montagem")
+    assert tipos[f"jr-instagram:{story}"] == ("story", "story")
+    assert tipos[f"jr-instagram:{reel}"] == ("reel", "reel")
+    assert all(t in ("post", "carrossel", "story", "reel") for t, _ in tipos.values())

@@ -102,6 +102,7 @@ def post_id(idext: str):
 
 
 def formato(p) -> str:
+    """Formato do post como o piloto monta: story, reel, carrossel, montagem ou foto."""
     arquivos = json.loads(p["files"] or "[]")
     if p["type"] in ("story", "reel"):
         return p["type"]
@@ -109,6 +110,12 @@ def formato(p) -> str:
         return "carrossel"
     ids = json.loads(p["media_ids"] or "[]")
     return "montagem" if len(ids) > 1 else "foto"
+
+
+def tipo_jros(p) -> str:
+    """Tipos aceitos pelo JR OS: post, carrossel, story, reel (foto e montagem são um post de 1 imagem)."""
+    f = formato(p)
+    return "post" if f in ("foto", "montagem") else f
 
 
 def publicacao_liberada(controle: dict, agora: datetime) -> tuple[bool, str]:
@@ -138,7 +145,8 @@ def itens_para_sincronizar(db, descreve, desde: date) -> list:
                 fotos.append(descreve(m))
         itens.append({
             "idExterno": id_externo(p["id"]),
-            "tipo": formato(p),
+            "tipo": tipo_jros(p),
+            "formato": formato(p),
             "agendadoPara": (p["scheduled_for"] or "")[:16],
             "legenda": p["caption"] or "",
             "textoStory": meta.get("texto_story", "") if p["type"] == "story" else "",
