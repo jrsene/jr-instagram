@@ -4,9 +4,15 @@ O piloto deixa cada post pronto com antecedência e manda para a fila do JR OS, 
 edita legenda e horário, pede outra foto, cancela ou aprova. Na hora, o piloto só publica o que está
 aprovado lá, e nada sai com o controle do JR OS pausado ou fora dos dias permitidos.
 
-Se o JR OS não responder, ou faltar a chave (JROS_FILA_TOKEN) ou o endereço, nada é publicado.
+Se o JR OS não responder, ou faltar a identidade ou o endereço, nada é publicado.
 
-Contrato (POST em JSON para `jros.url`, cabeçalho `Authorization: Bearer <JROS_FILA_TOKEN>`):
+Identidade (25/12/2026, pedido do Junior: "o jeito que você consiga fazer sozinho"): sem chave colada à mão.
+No GitHub Actions o piloto pede um token OIDC assinado pelo próprio GitHub (audience `jros.audience`),
+que diz qual repositório, branch e evento estão rodando. O JR OS confere a assinatura do GitHub e aceita só
+jrsene/jr-instagram, branch main, em rodada agendada ou disparada à mão. Fora do Actions (ou para testes),
+JROS_FILA_TOKEN ainda serve como chave fixa.
+
+Contrato (POST em JSON para `jros.url`, cabeçalho `Authorization: Bearer <token OIDC ou JROS_FILA_TOKEN>`):
   {"acao": "upload_url", "nome": "...", "tipoConteudo": "image/jpeg"}
       -> {"uploadUrl": "<PUT assinado>", "caminho": "instagram-fila/..."}
   {"acao": "estado"}
@@ -19,6 +25,7 @@ Status no JR OS: aguardando_aprovacao, aprovado, cancelado, publicado, falhou, a
 """
 import json
 import os
+import time
 from datetime import date, datetime, timedelta
 from pathlib import Path
 
@@ -43,24 +50,62 @@ class FilaIndisponivel(Exception):
     pass
 
 
+AUDIENCE_PADRAO = "jrobras-fila-instagram"
+
+
+class TokenOIDC:
+    """Token de identidade do GitHub Actions (precisa de `permissions: id-token: write` no workflow).
+    Vale poucos minutos, então é pedido de novo a cada 4 minutos."""
+
+    def __init__(self, audience: str, sessao=None, ambiente=None, relogio=time.time):
+        amb = os.environ if ambiente is None else ambiente
+        self.url = amb.get("ACTIONS_ID_TOKEN_REQUEST_URL", "")
+        self.pedido = amb.get("ACTIONS_ID_TOKEN_REQUEST_TOKEN", "")
+        if not self.url or not self.pedido:
+            raise FilaIndisponivel("sem identidade do GitHub Actions (falta id-token: write) e sem JROS_FILA_TOKEN")
+        self.audience, self.http, self.relogio = audience, sessao or requests.Session(), relogio
+        self._valor, self._quando = "", 0.0
+
+    def __call__(self) -> str:
+        if self._valor and self.relogio() - self._quando < 240:
+            return self._valor
+        try:
+            r = self.http.get(self.url, params={"audience": self.audience}, timeout=30,
+                              headers={"Authorization": f"Bearer {self.pedido}"})
+        except requests.RequestException as e:
+            raise FilaIndisponivel(f"GitHub não deu o token de identidade: {type(e).__name__}") from e
+        if r.status_code != 200:
+            raise FilaIndisponivel(f"GitHub respondeu {r.status_code} ao pedir o token de identidade")
+        try:
+            valor = r.json()["value"]
+        except (ValueError, KeyError, TypeError) as e:
+            raise FilaIndisponivel("token de identidade do GitHub veio sem valor") from e
+        self._valor, self._quando = valor, self.relogio()
+        return valor
+
+
 class Cliente:
-    def __init__(self, url: str, token: str, sessao=None):
+    def __init__(self, url: str, token, sessao=None):
         if not url or not token:
-            raise FilaIndisponivel("fila do JR OS não configurada (falta jros.url ou JROS_FILA_TOKEN)")
-        self.url, self.token = url, token
+            raise FilaIndisponivel("fila do JR OS não configurada (falta jros.url ou a identidade)")
+        self.url = url
+        self.token = token if callable(token) else (lambda t=token: t)
         self.http = sessao or requests.Session()
 
     @classmethod
-    def do_ambiente(cls, cfg: dict, sessao=None):
+    def do_ambiente(cls, cfg: dict, sessao=None, ambiente=None):
+        amb = os.environ if ambiente is None else ambiente
         j = cfg.get("jros") or {}
         if not j.get("ativo"):
             raise FilaIndisponivel("fila do JR OS desligada no config.yaml")
-        return cls(j.get("url", ""), os.environ.get("JROS_FILA_TOKEN", ""), sessao)
+        fixo = amb.get("JROS_FILA_TOKEN", "")
+        token = fixo or TokenOIDC(j.get("audience", AUDIENCE_PADRAO), sessao, amb)
+        return cls(j.get("url", ""), token, sessao)
 
     def _chamar(self, corpo: dict) -> dict:
         try:
             r = self.http.post(self.url, json=corpo, timeout=60,
-                               headers={"Authorization": f"Bearer {self.token}"})
+                               headers={"Authorization": f"Bearer {self.token()}"})
         except requests.RequestException as e:
             raise FilaIndisponivel(f"JR OS não respondeu: {type(e).__name__}") from e
         if r.status_code != 200:

@@ -20,6 +20,7 @@ on:
         default: "ciclo"
 permissions:
   contents: write
+  id-token: write   # identidade assinada pelo GitHub para a fila do JR OS (sem chave manual)
 concurrency: autopost
 jobs:
   run:

@@ -10,11 +10,12 @@ ligar_com_chave: ""
 # O piloto prepara os próximos dias e manda cada post para o painel do JR OS (Configurações do sistema >
 # Controle de postagens do Instagram). Lá ele vê a prévia, edita, pede outra foto, cancela ou aprova.
 # Na hora, só sai o que está aprovado lá, e nada sai com o JR OS pausado ou fora dos dias permitidos.
-# Sem resposta do JR OS ou sem o segredo JROS_FILA_TOKEN, nada é publicado.
+# Sem resposta do JR OS ou sem a identidade do GitHub Actions, nada é publicado (não há chave para colar).
 jros:
   ativo: true
   url: "https://jrobras.com/.netlify/functions/instagram-fila-externa"
   dias_adiante: 3
+  audience: "jrobras-fila-instagram"   # token de identidade do GitHub; o JR OS confere este valor
 
 perfil:
   handle: "@jr.prs"              # aparece discreto nos stories

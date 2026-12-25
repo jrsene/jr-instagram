@@ -269,3 +269,77 @@ def test_tipos_que_o_jros_aceita(db, tmp_path):
     assert tipos[f"jr-instagram:{story}"] == ("story", "story")
     assert tipos[f"jr-instagram:{reel}"] == ("reel", "reel")
     assert all(t in ("post", "carrossel", "story", "reel") for t, _ in tipos.values())
+
+
+# ---- identidade pelo GitHub Actions (sem chave colada à mão), 25/12/2026 ----
+
+class _Resp:
+    def __init__(self, code, corpo):
+        self.status_code, self._c = code, corpo
+
+    def json(self):
+        if isinstance(self._c, Exception):
+            raise self._c
+        return self._c
+
+
+class _SessaoOIDC:
+    def __init__(self, resp):
+        self.resp, self.pedidos, self.posts = resp, [], []
+
+    def get(self, url, params=None, headers=None, timeout=None):
+        self.pedidos.append((url, params, headers))
+        return self.resp
+
+    def post(self, url, json=None, headers=None, timeout=None):
+        self.posts.append(headers)
+        return _Resp(200, {"controle": {"pausado": True}, "itens": []})
+
+
+AMB_ACTIONS = {"ACTIONS_ID_TOKEN_REQUEST_URL": "https://gh/token?x=1", "ACTIONS_ID_TOKEN_REQUEST_TOKEN": "pedido"}
+CFG_OIDC = {"jros": {"ativo": True, "url": "https://jros", "audience": "jrobras-fila-instagram"}}
+
+
+def test_sem_chave_usa_o_token_do_github_com_a_audience_certa():
+    s = _SessaoOIDC(_Resp(200, {"value": "jwt-assinado"}))
+    cli = jros.Cliente.do_ambiente(CFG_OIDC, sessao=s, ambiente=AMB_ACTIONS)
+    cli.estado()
+    assert s.pedidos[0][1] == {"audience": "jrobras-fila-instagram"}
+    assert s.pedidos[0][2] == {"Authorization": "Bearer pedido"}
+    assert s.posts[0] == {"Authorization": "Bearer jwt-assinado"}
+
+
+def test_token_do_github_e_reaproveitado_por_4_minutos_e_renovado_depois():
+    agora = [1000.0]
+    s = _SessaoOIDC(_Resp(200, {"value": "jwt"}))
+    t = jros.TokenOIDC("a", s, AMB_ACTIONS, relogio=lambda: agora[0])
+    t(); t()
+    assert len(s.pedidos) == 1
+    agora[0] += 241
+    t()
+    assert len(s.pedidos) == 2
+
+
+def test_chave_fixa_ainda_vale_quando_existe():
+    s = _SessaoOIDC(_Resp(500, {}))
+    cli = jros.Cliente.do_ambiente(CFG_OIDC, sessao=s, ambiente={**AMB_ACTIONS, "JROS_FILA_TOKEN": "fixa"})
+    cli.estado()
+    assert s.pedidos == [] and s.posts[0] == {"Authorization": "Bearer fixa"}
+
+
+def test_fora_do_actions_e_sem_chave_nada_sai():
+    with pytest.raises(jros.FilaIndisponivel):
+        jros.Cliente.do_ambiente(CFG_OIDC, ambiente={})
+
+
+@pytest.mark.parametrize("resp", [_Resp(403, {}), _Resp(200, {}), _Resp(200, ValueError("x"))])
+def test_falha_ao_pedir_o_token_vira_indisponivel(resp):
+    cli = jros.Cliente.do_ambiente(CFG_OIDC, sessao=_SessaoOIDC(resp), ambiente=AMB_ACTIONS)
+    with pytest.raises(jros.FilaIndisponivel):
+        cli.estado()
+
+
+def test_workflow_pede_a_identidade_do_github():
+    import yaml
+    wf = yaml.safe_load((Path(__file__).resolve().parent.parent / ".github/workflows/autopost.yml").read_text())
+    assert wf["permissions"]["id-token"] == "write"
