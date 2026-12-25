@@ -4,14 +4,14 @@
 # guardado como anexo da release "estado" (não no git, para o repositório não inchar a cada rodada),
 # e só sobem em claro, na pasta media/, os arquivos no momento em que são publicados no Instagram.
 name: autopost
-# 2026-12-24: de hora em hora roda o "ciclo": prepara os próximos dias, manda para a fila do JR OS e
-# publica só o que o Junior aprovou lá (nada sai com o JR OS pausado). Comandos manuais continuam:
+# 2026-12-25: SEM agenda. Nada roda nem publica sozinho (pedido do Junior em 23/12: nada sai sem autorização).
+# Só roda quando alguém dispara à mão, com um comando:
+#   ciclo             prepara os próximos dias e publica só o que o Junior aprovou no JR OS
+#   propor            lista as propostas do dia (sem publicar)
 #   propor            lista as propostas do dia (sem publicar)
 #   trocar N M [K]    troca a foto M no post N (K = foto antiga, se houver várias)
 #   aprovar N         aprova o post N e publica na hora
 on:
-  schedule:
-    - cron: "17 0,1,11-23 * * *"   # de hora em hora, 08:17 às 22:17 BRT; só publica o aprovado no JR OS
   workflow_dispatch:
     inputs:
       comando:
